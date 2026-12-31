@@ -4,6 +4,91 @@ if ($PSVersionTable.PSEdition -eq 'Core' -or [Threading.Thread]::CurrentThread.A
     & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -STA -File $PSCommandPath
     return
 }
+
+#region REANE Trust Self-Verification & Anti-Tamper Guard
+function Invoke-ReaneTrustSelfCheck {
+    param([string]$ScriptFile)
+    if ([string]::IsNullOrWhiteSpace($ScriptFile) -or (-not (Test-Path -LiteralPath $ScriptFile))) { return }
+    $signerThumb = '42AE337126B66622E972AB9C1821848B9A90219A'
+    $rootThumb   = '11E7E4087D771BE3FF4582C8E8045680A966ABDB'
+    $aid         = 'VRF-SW-CM2026'
+    $relUrl      = 'https://trust.reane.com.ua/releases.html?app=cleanmode'
+    $offlineOnly = $true
+    $actualSha   = (Get-FileHash -LiteralPath $ScriptFile -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    function Fail-ReaneSelf([string]$hdr, [string]$why) {
+        Write-Host ""
+        Write-Host "======================================================================" -ForegroundColor Red
+        Write-Host "  [!] $hdr" -ForegroundColor Red
+        Write-Host "======================================================================" -ForegroundColor Red
+        Write-Host "  Файл:        $(Split-Path -Leaf $ScriptFile) ($aid)" -ForegroundColor Yellow
+        Write-Host "  Причина:     $why" -ForegroundColor White
+        Write-Host "  SHA-256:     $actualSha" -ForegroundColor Magenta
+        Write-Host "  Если вы изменили открытый исходный код (MIT), хеш и подпись сняты." -ForegroundColor Gray
+        Write-Host "  Официальный подписанный оригинал: $relUrl" -ForegroundColor Cyan
+        Write-Host "======================================================================" -ForegroundColor Red
+        try { Read-Host "Нажмите Enter для выхода" } catch {}
+        exit 99
+    }
+
+    $sig = Get-AuthenticodeSignature -LiteralPath $ScriptFile
+    if ($sig.Status -eq 'NotSigned') {
+        Fail-ReaneSelf 'ОТСУТСТВУЕТ ЦИФРОВАЯ ПОДПИСЬ REANE TRUST!' 'Скрипт не подписан (Status: NotSigned). Возможно, файл был изменён или сохранён без блока подписи.'
+    }
+    if ($sig.Status -eq 'HashMismatch') {
+        Fail-ReaneSelf 'ОБНАРУЖЕНА МОДИФИКАЦИЯ СКРИПТА (HashMismatch)!' 'Цифровая подпись Authenticode НАРУШЕНА — содержимое файла изменено и не соответствует официальному релизу REANE Trust.'
+    }
+    if ($null -eq $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -ne $signerThumb) {
+        Fail-ReaneSelf 'НЕДОВЕРЕННАЯ ПОДПИСЬ!' 'Цифровая подпись не принадлежит REANE Official Release Signer.'
+    }
+
+    $hasRoot = $false
+    foreach ($sp in @('Cert:\LocalMachine\Root', 'Cert:\CurrentUser\Root')) {
+        try {
+            if (Get-ChildItem -Path $sp -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $rootThumb }) { $hasRoot = $true; break }
+        } catch {}
+    }
+    if ((-not $hasRoot) -or ($sig.Status -ne 'Valid')) {
+        Write-Host ""
+        Write-Host "[!] Подпись REANE Official Release Signer подтверждена, но на ПК не установлен REANE Ecosystem Trust Root CA." -ForegroundColor Yellow
+        $ans = ''
+        try { $ans = Read-Host "Установить корневой сертификат REANE Root CA сейчас? [Y/n] (Enter = Да)" } catch {}
+        if ([string]::IsNullOrWhiteSpace($ans) -or $ans.Trim() -match '^(y|yes|д|да|т|так)$') {
+            $cer = Join-Path (Split-Path -Parent $ScriptFile) 'REANE-Root-CA.cer'
+            if ((-not (Test-Path -LiteralPath $cer)) -and (-not $offlineOnly)) {
+                try {
+                    $cer = Join-Path $env:TEMP 'REANE-Root-CA.cer'
+                    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+                    Invoke-WebRequest -Uri 'https://trust.reane.com.ua/install/reane-root-ca.der' -OutFile $cer -UseBasicParsing -TimeoutSec 5
+                } catch {}
+            }
+            if (Test-Path -LiteralPath $cer) {
+                try {
+                    $co = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
+                    if ($co.Thumbprint.ToUpperInvariant() -eq $rootThumb) {
+                        & certutil.exe -user -f -addstore Root $cer | Out-Null
+                    }
+                } catch {}
+            }
+        }
+    }
+
+    if (-not $offlineOnly) {
+        try {
+            try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+            $res = Invoke-RestMethod -Uri ("https://trust.reane.com.ua/api/verification/ecosystem/software/verify?sha256=$actualSha&artifact_id=$aid") -Method Get -TimeoutSec 3 -ErrorAction Stop
+            if (($null -ne $res.PSObject.Properties['status']) -and ($res.status -eq 'REVOKED')) {
+                Fail-ReaneSelf 'РЕЛИЗ ОТОЗВАН (REVOKED)!' 'Данная версия отозвана службой безопасности REANE Trust.'
+            }
+            if (($null -ne $res.PSObject.Properties['verified']) -and (-not [bool]$res.verified)) {
+                Fail-ReaneSelf 'ХЕШ НЕ СООТВЕТСТВУЕТ РЕЕСТРУ REANE TRUST!' 'Контрольная сумма файла не найдена среди официальных релизов (файл модифицирован).'
+            }
+        } catch {}
+    }
+}
+Invoke-ReaneTrustSelfCheck -ScriptFile $PSCommandPath
+#endregion
+
 $source = @'
 // Режим очистки 1.0. Только текущий интерактивный рабочий стол.
 // Никаких записей клавиш, драйверов, прав администратора или постоянных настроек.
@@ -632,10 +717,10 @@ if (-not ('WipeTime.Program' -as [type])) {
 [WipeTime.Program]::Main()
 
 # SIG # Begin signature block
-# MIIZtgYJKoZIhvcNAQcCoIIZpzCCGaMCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIIZtAYJKoZIhvcNAQcCoIIZpTCCGaECAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDE765hYzExsS2n
-# OMeDmuPaLq5Yu90e0qx3EeOmULbqXqCCClAwggSiMIICiqADAgECAhR0IShiXLNp
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCKqTp76C2YGh7o
+# geGCFvXMKibkfQG5zSn2Tlp0r2PbfKCCClAwggSiMIICiqADAgECAhR0IShiXLNp
 # 5sbLQLvKxXosNcAvfDANBgkqhkiG9w0BAQsFADBrMQswCQYDVQQGEwJVQTEWMBQG
 # A1UECgwNUkVBTkUgTmV0d29yazEcMBoGA1UECwwTUkVBTkUgVHJ1c3QgTmV0d29y
 # azEmMCQGA1UEAwwdUkVBTkUgRWNvc3lzdGVtIFRydXN0IFJvb3QgQ0EwHhcNMjYx
@@ -690,25 +775,25 @@ if (-not ('WipeTime.Program' -as [type])) {
 # QhEFU3V/368hQ1mIjDJHdMcG+yOdC9VWQMZZp+OlGo0xJX3DOE72RBCPaZq+yw9J
 # Q8yNrmBx93Cy4x71t1L/l2+oXc11VZC/XkdcEVTNats2y+P0qJAkm0b/sOJYnZ3b
 # fs3fnNLAUE90CV0k5VgDxZQ6die4ROpf8p2zN3lPXm36tSCiiz91LwF7Kaz59TyN
-# LfumAMw9cQvP0Oe6KSXYODpAghExRbd3qS0xgg68MIIOuAIBATCBgzBrMQswCQYD
+# LfumAMw9cQvP0Oe6KSXYODpAghExRbd3qS0xgg66MIIOtgIBATCBgzBrMQswCQYD
 # VQQGEwJVQTEWMBQGA1UECgwNUkVBTkUgTmV0d29yazEcMBoGA1UECwwTUkVBTkUg
 # VHJ1c3QgTmV0d29yazEmMCQGA1UEAwwdUkVBTkUgRWNvc3lzdGVtIFRydXN0IFJv
 # b3QgQ0ECFHQhKGJcs2nmxstAu8rFeiw1wC98MA0GCWCGSAFlAwQCAQUAoIHgMBkG
 # CSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisGAQQBgjcCAQsxDjAMBgorBgEE
-# AYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDPQAAruf4alX2uvB2uLAaJrfj1M2ImrePc
-# PuL6m0LPLDB0BgorBgEEAYI3AgEMMWYwZKAogCYAUgBFAEEATgBFACAAQwBsAGUA
+# AYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDeR4nGVjO6+3EK3PUP1fopZrOo5tfxkLce
+# zzQNms4OMDB0BgorBgEEAYI3AgEMMWYwZKAogCYAUgBFAEEATgBFACAAQwBsAGUA
 # YQBuAE0AbwBkAGUAIAAxAC4AMKE4gDZodHRwczovL3RydXN0LnJlYW5lLmNvbS51
 # YS9yZWxlYXNlcy5odG1sP2FwcD1jbGVhbm1vZGUwDQYJKoZIhvcNAQEBBQAEggEA
-# Fk45yKZlt49EwEsJqwuKYOiF3IhKVLFFD/VB8RagbD0UKddl1Rlwx0ljLvucT/EV
-# h0hTturl67SCFJMMIsDY3wUR009Qe2Yx4ZzL0JIXCsz4PMKX3br5RPqyK6JoMfI9
-# aMA6dLyUSpaEwv1YHorXinfy7VB6fWYcoz7OH6TUV1ADHG6EOYHbDNh/vLXPWeC5
-# vfX9Ejp+YYktC8xvanBL6yTerREFJsfn5w1wOPdlRCap0A6r3Wt0C3DOk+QlCo2o
-# lKIRZnCBKeYug+sxJEdkm38c/UAiU+jdJ3ma6jnJpnWT1oLZcnWDskFOmE8UM9Tw
-# rS+yj+j6DrlQHxv4KIqeYqGCDCYwggwiBgorBgEEAYI3AwMBMYIMEjCCDA4GCSqG
-# SIb3DQEHAqCCC/8wggv7AgEDMQ8wDQYJYIZIAWUDBAIBBQAwcAYLKoZIhvcNAQkQ
-# AQSgYQRfMF0CAQEGCisGAQQBg9RfAQEwMTANBglghkgBZQMEAgEFAAQgwGbHsFyS
-# /iTHU4sSZyqCuO8zCVLgg+MnVOCx7IFFdIsCCBNJpkTbiT7FGA8yMDI2MTIzMTEw
-# NTk0NlqgggnSMIIEJDCCAgygAwIBAgIUes+uc3COFWfbgKZmE/yeVVrG9pAwDQYJ
+# uwynttjyTrD2Q7f5eE180vtSoNhPFS9TQiLnymMC5lDagdjxaMpYxlMMmPxmaNHs
+# WQ01haHKlGq5T5ErCy0w4zVAC1NEmbuRaAGK+SVShtQBw5LkmiJgQzJbtuwjzmhM
+# yM2ZDzD05klpccSK/zFLxg2zM4YxTuEhx/BMJY+t7kb00oi7bEsCsQ11vyxw2VBB
+# Z39xCx4ZZt477DZ0BQFyxXt8UwzGNnidavPsO+WNTYOH9GhRC3BCdgpDLyOZdxqQ
+# O621QEhe1k4skA4/PaXXfrHl3rOmuPN0zNKtgmTeCIzY6QKWSog4saTgdyIvA/o9
+# FwJOXsr7dkM2leVwfBuivqGCDCQwggwgBgorBgEEAYI3AwMBMYIMEDCCDAwGCSqG
+# SIb3DQEHAqCCC/0wggv5AgEDMQ8wDQYJYIZIAWUDBAIBBQAwcAYLKoZIhvcNAQkQ
+# AQSgYQRfMF0CAQEGCisGAQQBg9RfAQEwMTANBglghkgBZQMEAgEFAAQgEZFnDhPH
+# J6uVQICxr0R0xFtHXSsNGB0LVlarBStBAuQCCA0rzZmfZC6dGA8yMDI2MTIzMTEx
+# MjY1NlqgggnSMIIEJDCCAgygAwIBAgIUes+uc3COFWfbgKZmE/yeVVrG9pAwDQYJ
 # KoZIhvcNAQELBQAwazELMAkGA1UEBhMCVUExFjAUBgNVBAoMDVJFQU5FIE5ldHdv
 # cmsxHDAaBgNVBAsME1JFQU5FIFRydXN0IE5ldHdvcmsxJjAkBgNVBAMMHVJFQU5F
 # IEVjb3N5c3RlbSBUcnVzdCBSb290IENBMB4XDTI2MTIwNjE5MTQxOFoXDTMxMTIw
@@ -760,14 +845,14 @@ if (-not ('WipeTime.Program' -as [type])) {
 # wkIRBVN1f9+vIUNZiIwyR3THBvsjnQvVVkDGWafjpRqNMSV9wzhO9kQQj2mavssP
 # SUPMja5gcfdwsuMe9bdS/5dvqF3NdVWQv15HXBFUzWrbNsvj9KiQJJtG/7DiWJ2d
 # 237N35zSwFBPdAldJOVYA8WUOnYnuETqX/Kdszd5T15t+rUgoos/dS8Beyms+fU8
-# jS37pgDMPXELz9Dnuikl2Dg6QIIRMUW3d6ktMYIBmzCCAZcCAQEwgYMwazELMAkG
+# jS37pgDMPXELz9Dnuikl2Dg6QIIRMUW3d6ktMYIBmTCCAZUCAQEwgYMwazELMAkG
 # A1UEBhMCVUExFjAUBgNVBAoMDVJFQU5FIE5ldHdvcmsxHDAaBgNVBAsME1JFQU5F
 # IFRydXN0IE5ldHdvcmsxJjAkBgNVBAMMHVJFQU5FIEVjb3N5c3RlbSBUcnVzdCBS
 # b290IENBAhR6z65zcI4VZ9uApmYT/J5VWsb2kDANBglghkgBZQMEAgEFAKCBpjAa
 # BgkqhkiG9w0BCQMxDQYLKoZIhvcNAQkQAQQwHgYJKoZIhvcNAQkFMREYDzIwMjYx
-# MjMxMTA1OTQ2WjAvBgkqhkiG9w0BCQQxIgQg242IcUEmsGoi9KN+g0QkmT4/z+LV
-# QawWe3eFSvGKAjAwNwYLKoZIhvcNAQkQAi8xKDAmMCQwIgQgno6sI8ROueoDnOhe
-# p+fvfH/qnTWciQgdAjb3F6bs7WcwCgYIKoZIzj0EAwIESDBGAiEAnGFSyvWlmeop
-# tcUPXLk6+FdxOJ1UQVgIvYgRgAe6McoCIQDRpvXldf6LqPlDXDV2OoZuIAqAKpQ6
-# 5tix7UeGUI5tKA==
+# MjMxMTEyNjU2WjAvBgkqhkiG9w0BCQQxIgQgzjayYxZngIDvqjgVm0xNZQhV4y6S
+# Mbt8KAemtUg6NjswNwYLKoZIhvcNAQkQAi8xKDAmMCQwIgQgno6sI8ROueoDnOhe
+# p+fvfH/qnTWciQgdAjb3F6bs7WcwCgYIKoZIzj0EAwIERjBEAiBfgrxshRCtzjlf
+# T+rcNSVbFkDlKtXbi2w/phhtRetnlgIgDr4CE5trRt3N6kH1ro0pYRLcyBZMm0HD
+# IX7ID0CK/aA=
 # SIG # End signature block
