@@ -26,6 +26,7 @@ REANE CleanMode 1.0 («Режим очистки») — лёгкая автон�
 
 ## ✨ Возможности
 
+- Встроенная проверка цифровой подписи, авто-предложение установки REANE Root CA и блокировка при модификации файла (SHA-256 Anti-Tamper)
 - 4 режима очистки: Клавиатура, Экран, По очереди (Клавиши → Экран) и Вместе
 - Не требует установки, прав администратора, драйверов или изменений реестра
 - 100% локальная работа самого приложения (CleanMode.exe / CleanMode.ps1 не выходят в сеть и не ведут лог клавиш)
@@ -49,13 +50,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://trust.reane.
 
 ---
 
-## 🛡️ Безопасность, подпись и аудит
+## 🛡️ Безопасность, подпись и защита от модификации (Anti-Tamper)
 
+- **Обязательная проверка при запуске (`REANE Trust Integrity Guard`):** перед запуском проверяется криптографическая подпись (`Authenticode` / `PKCS#7`), наличие корневого сертификата **REANE Ecosystem Trust Root CA** на ПК (если не установлен — лаунчер предлагает установить его в 1 клик) и точное совпадение `SHA-256` с официальным реестром REANE Trust.
+- **Защита от модификации:** если исходный код был изменён пользователем (Open-Source MIT) или повреждён/подменён, хеш и подпись больше не совпадают — лаунчер **блокирует запуск (`Exit 99`)** с понятным предупреждением и ссылкой на официальный оригинал.
 - **Цифровая подпись:** `Microsoft PE Authenticode + DigiCert RFC 3161 TSA (REANE Code Signing CA)`
 - **Издатель:** `REANE Official Release Signer` (Root CA SHA-1: `11E7E4087D771BE3FF4582C8E8045680A966ABDB`)
 - **ClamAV Enterprise Daemon (3.6M+ сигнатур):** `CLEAN` (основной файл и ZIP-архив)
 - **VirusTotal v3:** [1/70 — открыть живой отчёт ↗](https://www.virustotal.com/gui/file/cbb1655763a5669db7a03b3ba3290246170c28488a7dce86723535a91f55ef86)
-- **ZIP SHA-256:** `c5cbcfbcc191659ea9d96d423ed948e7ea3419c885ba3ec4247ff50e0a8c730f`
+- **ZIP SHA-256:** `c9189ba15594b137b4606aff58fdc2495b02a2b385d4c1e0822fb686a79624f0`
 
 > **Примечание по VirusTotal (1/70):** 69 из 70 ведущих антивирусов (Microsoft Defender, Kaspersky, ESET, Bitdefender, Malwarebytes, ClamAV Enterprise 3.6M+) подтверждают полную чистоту файла. Единичные эвристические срабатывания (1) связаны исключительно с легитимным использованием системных API (временный хук клавиатуры / удалённый доступ). Полный исходный код открыт в этом репозитории по лицензии MIT.
 
@@ -63,14 +66,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://trust.reane.
 
 | Файл | Назначение | Размер | Статус | SHA-256 (префикс) |
 |---|---|---:|---|---|
-| `CleanMode.exe` | Подписанный исполняемый файл CleanMode (PE Authenticode + RFC 3161 TSA, 100% оффлайн) | `46368` B | `Signed` | `cbb1655763a5669d…` |
-| `CleanMode.ps1` | Полный открытый исходный код PowerShell + C# (Authenticode SIP + RFC 3161 TSA, 100% оффлайн) | `46247` B | `Signed` | `090d0310614fff65…` |
-| `Run-CleanMode.cmd` | Универсальный лаунчер для любого ПК Windows (снимает Mark-of-the-Web + опциональная телеметрия) | `6172` B | `Signed` | `7e7bb8c39600f634…` |
-| `Install-REANE-RootCA.cmd` | Опциональная установка корневого сертификата REANE Root CA в 1 клик | `6478` B | `Signed` | `0ba383aade72028c…` |
+| `CleanMode.exe` | Подписанный исполняемый файл CleanMode (PE Authenticode + DigiCert RFC 3161 TSA, 100% оффлайн) | `46368` B | `Signed` | `cbb1655763a5669d…` |
+| `CleanMode.ps1` | Открытый исходный код PowerShell + C# со встроенной проверкой подписи (Authenticode SIP + TSA) | `51908` B | `Signed` | `85269d035fe33a58…` |
+| `Run-CleanMode.cmd` | Защищённый лаунчер: проверяет подпись Authenticode, Root CA и SHA-256 перед запуском CleanMode.exe | `6782` B | `Signed` | `29cfd2aab33728f6…` |
+| `REANE-Verify-Integrity.ps1` | Подписанный модуль криптографической проверки подписи, Root CA и защиты от модификации | `21211` B | `Signed` | `2b6c37c758da879b…` |
+| `Install-REANE-RootCA.cmd` | Установка корневого сертификата REANE Root CA в 1 клик | `6478` B | `Signed` | `0ba383aade72028c…` |
 | `REANE-Root-CA.cer` | Корневой сертификат REANE Ecosystem Trust Root CA (SHA-1: 11E7E408...) | `2021` B | `Verified` | `75ec24fae324f957…` |
 | `Инструкция.txt` | Подробная русская инструкция и рекомендации безопасности | `8222` B | `Verified` | `93b04d83cff18c84…` |
 | `LICENSE` | Свободная открытая лицензия MIT | `1099` B | `Verified` | `e8ba080ac2d7da92…` |
-| `SHA256SUMS.txt` | Контрольные суммы SHA-256 всех файлов комплекта | `584` B | `Verified` | `b80ff8fb0c5ffa2b…` |
+| `SHA256SUMS.txt` | Контрольные суммы SHA-256 всех файлов комплекта | `677` B | `Verified` | `ff44558d1eba956d…` |
 
 ---
 
