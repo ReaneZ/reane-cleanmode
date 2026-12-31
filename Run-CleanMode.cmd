@@ -3,28 +3,45 @@ chcp 65001 >nul
 setlocal EnableExtensions
 title REANE CleanMode v1.0.0
 set "SCRIPT_DIR=%~dp0"
+set "TARGET=%SCRIPT_DIR%CleanMode.exe"
+set "VERIFIER=%SCRIPT_DIR%REANE-Verify-Integrity.ps1"
 
-:: Unblock files extracted from ZIP on any Windows 10/11 PC
+if not exist "%TARGET%" (
+    echo [ERROR] File not found: CleanMode.exe
+    echo Please extract ALL files from the ZIP archive into one folder.
+    pause
+    exit /b 1
+)
+
+:: Step 1: Unblock downloaded ZIP files on any Windows 10/11 PC
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%SCRIPT_DIR%' -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
 
-:: Transparent Zero-PII launch counter (CleanMode.exe itself stays 100%% offline; opt-out: set REANE_NO_TELEMETRY=1)
+:: Step 2: Mandatory REANE Trust Digital Signature, Root CA & Anti-Tamper SHA-256 Verification
+if not exist "%VERIFIER%" (
+    echo [!] CRITICAL: REANE-Verify-Integrity.ps1 is missing! Archive is incomplete or tampered.
+    pause
+    exit /b 99
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%VERIFIER%" -TargetPath "%TARGET%" -ArtifactId "VRF-SW-CM2026" -ExpectedSha256 "cbb1655763a5669db7a03b3ba3290246170c28488a7dce86723535a91f55ef86" -AppSlug "cleanmode" -FileMode "Authenticode"
+if errorlevel 1 (
+    pause
+    exit /b 99
+)
+
+:: Step 3: Transparent Zero-PII launch counter (opt-out: set REANE_NO_TELEMETRY=1)
 if /I not "%REANE_NO_TELEMETRY%"=="1" (
     start "" /B powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command "try { $b = @{ artifact_id='VRF-SW-CM2026'; version='1.0.0'; platform='windows'; launcher='Run-CleanMode.cmd'; os_ver=[Environment]::OSVersion.Version.ToString() } | ConvertTo-Json -Compress; Invoke-RestMethod -Uri 'https://trust.reane.com.ua/api/verification/ecosystem/software/telemetry/launch' -Method Post -ContentType 'application/json' -Body $b -TimeoutSec 2 | Out-Null } catch { }" >nul 2>&1
 )
 
-if exist "%SCRIPT_DIR%CleanMode.exe" (
-    start "" "%SCRIPT_DIR%CleanMode.exe"
-    exit /b 0
+:: Step 4: Launch verified official release
+start "" "%TARGET%"
+set "RC=0"
+if not "%RC%"=="0" (
+    echo.
+    echo [REANE Launcher] Exited with code %RC%.
+    pause
 )
-
-if exist "%SCRIPT_DIR%CleanMode.ps1" (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%SCRIPT_DIR%CleanMode.ps1"
-    exit /b %ERRORLEVEL%
-)
-
-echo [ERROR] Neither CleanMode.exe nor CleanMode.ps1 found in %SCRIPT_DIR%
-pause
-exit /b 1
+exit /b %RC%
 
 :: SIG # Begin signature block
 :: MIIM3wYJKoZIhvcNAQcCoIIM0DCCDMwCAQExDzANBglghkgBZQMEAgEFADALBgkq
@@ -87,13 +104,13 @@ exit /b 1
 :: BAoMDVJFQU5FIE5ldHdvcmsxHDAaBgNVBAsME1JFQU5FIFRydXN0IE5ldHdvcmsx
 :: JjAkBgNVBAMMHVJFQU5FIEVjb3N5c3RlbSBUcnVzdCBSb290IENBAhR0IShiXLNp
 :: 5sbLQLvKxXosNcAvfDANBglghkgBZQMEAgEFAKCBoTAYBgkqhkiG9w0BCQMxCwYJ
-:: KoZIhvcNAQcBMBwGCSqGSIb3DQEJBTEPFw0yNjEyMzExMDU5NDZaMC8GCSqGSIb3
-:: DQEJBDEiBCBOlDp77PYqkpOyIVTflpoaOxJHE7i6mCDbYU2BcqyOyDA2BgkqhkiG
+:: KoZIhvcNAQcBMBwGCSqGSIb3DQEJBTEPFw0yNjEyMzExMTI2NTZaMC8GCSqGSIb3
+:: DQEJBDEiBCBCyyBZIjuHiSaxt65bd6JgS7uDrxJOxELwxJ15QRkLKTA2BgkqhkiG
 :: 9w0BCQ8xKTAnMAsGCWCGSAFlAwQBKjALBglghkgBZQMEARYwCwYJYIZIAWUDBAEC
-:: MA0GCSqGSIb3DQEBAQUABIIBAGiXdZN0gjEPpUAwuQZTlh3i9WVe6QJEMMvqMuJJ
-:: 6y4qQuTcGehjtmR4qJJnbbd0bRGSkC+LspEgQLMNqonyLyXl7NnFjTikzjcWOI3G
-:: RXq9aeGUeKLuBendzEHmhdakUXZoYeOupiHCnDeNgN1kslDO8Gz0glb2wZyi6Mnq
-:: owueEsxV02OzFcKu0ViDWUumrpjXoRzusElJkvyrJIqmgZr/mKhpHRlZoqLC2LDc
-:: /yynAO2KzeODQOIghJTT31NDpsVEKiltt8+lWi+Dbs8TUlhFCQgM2bmYvCqoYnTS
-:: PsY5q65M7DupJhLOzz1uxdNqUucgr/Tal6omZVsEdbvlfVg=
+:: MA0GCSqGSIb3DQEBAQUABIIBAJXqSpC+3NVvP4woZuc2+GEZiSPz28qz6fKa7Cc6
+:: oOMSPPyr6X7knIQmXuKj3kYXenS0r2HPQNOp3O2cs8rFML033SZ7abPqwhe0jsWr
+:: hje7pX9suzR2OPGMs9tx7KmEbrlrvIe32kCIxIwGzHihc9szGMmbeZV0sWcQu7VO
+:: cEVUATmEKVRGWjT3jLEXt/LbhSYIIDnVhS4V/BRGd4OjdgIr2yNlt30a3VISN/9A
+:: eTuBZhQeBHyUmbY/Uvn52AXPa6Wape7TKgbRKwoosG9jggrKcGp0slzhg4TZTw8g
+:: 6HK88s0CnP1yFkGzEfM0sk0yarjH0aPF17ojoziK5fo7L0E=
 :: SIG # End signature block
